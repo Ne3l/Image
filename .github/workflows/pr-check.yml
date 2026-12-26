@@ -1,0 +1,221 @@
+name: pr-check
+env:
+  DEBUG: napi:*
+  APP_NAME: image
+  SYSTEM_DEPS_DAV1D_BUILD_INTERNAL: always
+'on':
+  push:
+    branches:
+    - test/win-x64-clang
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        settings:
+        - host: ubuntu-24.04
+          target: x86_64-pc-windows-msvc
+          setup: pipx install meson
+          build: 'export XWIN_CACHE_DIR="$(pwd)/.xwin"
+
+            export XWIN_ARCH=x86_64
+
+            # Same llvm-lib MRI wrapper as aarch64-pc-windows-msvc (see comment there).
+
+            export PATH="$(pwd)/packages/binding/xwin-msvc-ar:$LLVM_PATH/bin:$PATH"
+
+            clang --version
+
+            CFLAGS="/FIintrin.h" yarn workspace @napi-rs/image build -x --features with_simd --target x86_64-pc-windows-msvc
+
+            '
+    name: stable - ${{ matrix.settings.target }} - node@26
+    runs-on: ${{ matrix.settings.host }}
+    env:
+      RUST_TARGET: ${{ matrix.settings.target }}
+    steps:
+    - uses: actions/checkout@v7
+    - name: Setup node
+      uses: actions/setup-node@v7
+      with:
+        node-version: 26
+        cache: yarn
+    - name: Setup nasm
+      uses: ilammy/setup-nasm@v1
+    - name: Install LLVM and Clang
+      uses: KyleMayes/install-llvm-action@v2
+      if: ${{ matrix.settings.target == 'x86_64-unknown-linux-musl' || matrix.settings.target == 'x86_64-pc-windows-msvc' }}
+      with:
+        version: '20'
+    - name: Install cargo-xwin
+      uses: taiki-e/install-action@v2
+      if: endsWith(matrix.settings.target, '-pc-windows-msvc')
+      env:
+        GITHUB_TOKEN: ${{ github.token }}
+      with:
+        tool: cargo-xwin
+    - uses: mlugg/setup-zig@v2
+      if: ${{ contains(matrix.settings.target, 'musl') }}
+      with:
+        version: 0.16.0
+    - name: Install cargo-zigbuild
+      uses: taiki-e/install-action@v2
+      if: ${{ contains(matrix.settings.target, 'musl') }}
+      env:
+        GITHUB_TOKEN: ${{ github.token }}
+      with:
+        tool: cargo-zigbuild
+    - name: Install
+      uses: dtolnay/rust-toolchain@stable
+      with:
+        toolchain: ${{ matrix.settings.toolchain || 'stable' }}
+        targets: ${{ matrix.settings.target }}
+    - name: Cache cargo registry
+      uses: actions/cache@v6
+      with:
+        path: '~/.cargo/registry/index/
+
+          ~/.cargo/registry/cache/
+
+          ~/.cargo/git/db/
+
+          .cargo-cache
+
+          .xwin
+
+          ~/.napi-rs
+
+          target/
+
+          '
+        key: ${{ matrix.settings.target }}-cargo-cache${{ matrix.settings.target == 'wasm32-wasip1-threads' && '-wasi-sdk-34' || '' }}
+    - uses: actions/cache/restore@v6
+      with:
+        path: .xwin
+        key: xwin-x64
+    - name: Setup toolchain
+      run: ${{ matrix.settings.setup }}
+      if: ${{ matrix.settings.setup }}
+      shell: bash
+    - name: Install LLVM and Clang
+      uses: KyleMayes/install-llvm-action@v2
+      if: ${{ matrix.settings.target == 'armv7-unknown-linux-gnueabihf' }}
+      with:
+        version: '20'
+    - name: Select macOS SDK
+      if: endsWith(matrix.settings.target, '-apple-darwin')
+      shell: bash
+      run: "# Homebrew Clang's default CLT SDK can be newer than the selected Xcode linker.\n# SDKROOT configures CMake and rustc; explicit flags override Clang's config file.\nSDKROOT=\"$(xcrun --sdk macosx --show-sdk-path)\"\n{\n  echo \"SDKROOT=$SDKROOT\"\n  echo \"CFLAGS=-isysroot $SDKROOT\"\n  echo \"CXXFLAGS=-isysroot $SDKROOT\"\n} >> \"$GITHUB_ENV\"\n"
+    - name: Install dependencies
+      run: yarn install --immutable --mode=skip-build
+    - name: Build in docker
+      uses: addnab/docker-run-action@v3
+      if: ${{ matrix.settings.docker }}
+      with:
+        image: ${{ matrix.settings.docker }}
+        options: --user 0:0 -v ${{ github.workspace }}/.cargo-cache/git/db:/usr/local/cargo/git/db -v ${{ github.workspace }}/.cargo/registry/cache:/usr/local/cargo/registry/cache -v ${{ github.workspace }}/.cargo/registry/index:/usr/local/cargo/registry/index -v ${{ github.workspace }}:/build -w /build
+        run: ${{ matrix.settings.build }}
+    - name: Build
+      run: ${{ matrix.settings.build }}
+      if: ${{ !matrix.settings.docker }}
+      shell: bash
+    - name: Upload native artifact
+      if: matrix.settings.target != 'wasm32-wasip1-threads'
+      uses: actions/upload-artifact@v7
+      with:
+        name: bindings-${{ matrix.settings.target }}
+        path: packages/binding/*.node
+        if-no-files-found: error
+    - name: Upload WASI artifact
+      if: matrix.settings.target == 'wasm32-wasip1-threads'
+      uses: actions/upload-artifact@v7
+      with:
+        name: bindings-${{ matrix.settings.target }}
+        path: 'packages/binding/image.wasm32-wasi.wasm
+
+          packages/binding/image.wasi.cjs
+
+          packages/binding/image.wasi.d.cts
+
+          packages/binding/image.wasi-browser.js
+
+          packages/binding/wasi-worker.mjs
+
+          packages/binding/wasi-worker-browser.mjs
+
+          packages/binding/index.js
+
+          '
+        if-no-files-found: error
+    timeout-minutes: 40
+  test:
+    name: Test bindings on ${{ matrix.settings.target }} - node@${{ matrix.node }}
+    needs:
+    - build
+    strategy:
+      fail-fast: false
+      matrix:
+        settings:
+        - host: windows-latest
+          target: x86_64-pc-windows-msvc
+        node:
+        - '22'
+        - '24'
+    runs-on: ${{ matrix.settings.host }}
+    steps:
+    - uses: actions/checkout@v7
+    - name: Setup node
+      uses: actions/setup-node@v7
+      if: startsWith(matrix.settings.target, 'x86_64')
+      with:
+        node-version: ${{ matrix.node }}
+        cache: yarn
+        architecture: x64
+    - name: Setup node
+      uses: actions/setup-node@v7
+      if: startsWith(matrix.settings.target, 'aarch64')
+      with:
+        node-version: ${{ matrix.node }}
+        cache: yarn
+        architecture: arm64
+    - name: Install dependencies
+      run: yarn install --immutable
+    - name: Download artifacts
+      uses: actions/download-artifact@v8
+      with:
+        name: bindings-${{ matrix.settings.target }}
+        path: artifacts
+    - name: Install artifact
+      run: 'IMAGE_ARTIFACT_FILE=$(find artifacts -type f -name ''*.node'')
+
+        test -n "$IMAGE_ARTIFACT_FILE"
+
+        test "$(find artifacts -type f -name ''*.node'' | wc -l | tr -d '' '')" -eq 1
+
+        cp "$IMAGE_ARTIFACT_FILE" packages/binding/
+
+        '
+      shell: bash
+    - name: List packages
+      run: ls -R .
+      shell: bash
+    - name: Test bindings
+      if: startsWith(matrix.settings.target, 'aarch64')
+      run: 'yarn test
+
+        node ./.github/install-electron.mjs
+
+        node -e "const p=''node_modules/electron/path.txt''; if(!require(''fs'').existsSync(p)){console.log(''::error::Electron binary missing (''+p+'') after install'');process.exit(1)}"
+
+        yarn electron electron.js
+
+        '
+    - name: Test bindings
+      if: startsWith(matrix.settings.target, 'x86_64')
+      run: yarn test
+    timeout-minutes: 20
+permissions:
+  contents: read
