@@ -22,14 +22,14 @@ jobs:
               export CFLAGS_x86_64_pc_windows_msvc="/std:c11"
               yarn workspace @napi-rs/image build --target x86_64-pc-windows-msvc --features with_simd
           - name: clang
-            host: macos-latest
+            host: ubuntu-latest
             setup: |
-              brew update
-              brew install meson llvm
+              pipx install meson
             build: |
               export XWIN_CACHE_DIR="$(pwd)/.xwin"
               export XWIN_ARCH=x86_64
-              export PATH="$(pwd)/packages/binding/xwin-msvc-ar:$(brew --prefix llvm)/bin:$PATH"
+              export PATH="$(pwd)/packages/binding/xwin-msvc-ar:$LLVM_PATH/bin:$PATH"
+              which clang-cl llvm-lib lld-link
               clang --version
               CFLAGS="/FIintrin.h" yarn workspace @napi-rs/image build -x --features with_simd --target x86_64-pc-windows-msvc
     runs-on: ${{ matrix.v.host }}
@@ -50,6 +50,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-pc-windows-msvc
+      - uses: KyleMayes/install-llvm-action@v2
+        if: matrix.v.name == 'clang'
+        with:
+          version: '20'
       - name: Setup toolchain
         if: matrix.v.setup
         shell: bash
