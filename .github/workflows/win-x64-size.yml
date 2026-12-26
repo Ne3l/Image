@@ -22,9 +22,15 @@ jobs:
               export CFLAGS_x86_64_pc_windows_msvc="/std:c11"
               yarn workspace @napi-rs/image build --target x86_64-pc-windows-msvc --features with_simd
           - name: clang
-            host: ubuntu-latest
+            host: ubuntu-24.04
             setup: |
+              sudo apt-get update && sudo apt-get install -y libxml2 ninja-build
               pipx install meson
+              export PATH="$LLVM_PATH/bin:$PATH"
+              lld-link --version && clang-cl --version && llvm-lib /help | head -1
+              export XWIN_CACHE_DIR="$(pwd)/.xwin" XWIN_ARCH=x86_64
+              time cargo xwin cache xwin
+              du -sh .xwin
             build: |
               export XWIN_CACHE_DIR="$(pwd)/.xwin"
               export XWIN_ARCH=x86_64
@@ -54,10 +60,21 @@ jobs:
         if: matrix.v.name == 'clang'
         with:
           version: '20'
+      - uses: actions/cache/restore@v6
+        if: matrix.v.name == 'clang'
+        with:
+          path: .xwin
+          key: xwin-x64
       - name: Setup toolchain
         if: matrix.v.setup
         shell: bash
         run: ${{ matrix.v.setup }}
+      - uses: actions/cache/save@v6
+        if: matrix.v.name == 'clang'
+        continue-on-error: true
+        with:
+          path: .xwin
+          key: xwin-x64
       - run: yarn install --immutable --mode=skip-build
       - name: Build
         shell: bash
